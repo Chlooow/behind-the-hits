@@ -171,3 +171,13 @@ def artist_effect(df: DataFrame) -> DataFrame:
         .withColumn("tranche_artiste", F.coalesce("tranche_artiste", F.lit("tous")))
         .orderBy("tranche_artiste")
     )
+
+def histogram(df: DataFrame, col: str, bins: int = 10) -> DataFrame:
+    low, high = df.agg(F.min(col), F.max(col)).first()
+    width = (high - low) / bins
+    bucket = F.least(F.floor((F.col(col) - low) / width), F.lit(bins - 1))
+    return (
+        df.groupBy(F.round(low + bucket * width, 2).alias("tranche"))
+        .count()
+        .orderBy("tranche")
+    )

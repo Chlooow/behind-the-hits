@@ -2,7 +2,7 @@
 .venv/
 __pycache__/
 *.pyc
-.python-version
+
 
 # Outils
 .ruff_cache/

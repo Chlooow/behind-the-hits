@@ -13,3 +13,68 @@ Valeurs manquantes	0 sur les 19 colonnes
 Taille brute	175,8 Mo (le critère « 1 Go » n'est pas atteint, on s'appuie donc sur le nombre de lignes)
 
 Attention : 0 null ne veut pas dire « données propres ». Ce dataset peut contenir des valeurs aberrantes ou des placeholders (par exemple tempo = 0, year = 0, duration_ms extrême), ainsi que des doublons. Rien de tout ça n'est encore vérifié : c'est l'objet de l'étape suivante.
+
+# Analyse exploratoire des données (EDA)
+
+## Objectif
+Comprendre le contenu et la qualité du jeu Spotify avant toute transformation ou modélisation.
+
+## Données et méthode
+- Source : Spotify 1 Million Tracks (Kaggle), 175,8 Mo bruts.
+- Couche Bronze au format Parquet, explorée avec PySpark. Graphiques Matplotlib construits sur des agrégats.
+- 1 159 764 lignes et 19 colonnes (morceaux de 2000 à 2023). L'exigence du million de lignes est satisfaite.
+
+## Qualité
+- Aucune valeur nulle, aucune ligne corrompue.
+- Aucun doublon exact (lignes, track_id, couples artiste-titre). Les variantes d'écriture ne sont pas testées.
+- 1 199 morceaux avec tempo = 0, tous avec time_signature = 0 (1 228 au total). Leur profil audio est presque vide : hypothèse d'une analyse audio en échec.
+- danceability = 0 : 1 199 morceaux. energy = 0 : 25.
+- loudness > 0 : 1 198 morceaux. Rien ne prouve qu'il s'agit d'erreurs.
+- Durées : 171 morceaux de moins de 10 s, 2 637 de plus de 20 min.
+- Valeurs hors bornes IQR (quartiles approchés) : duration_ms 63 521 (5,5 %), loudness 73 274 (6,3 %), tempo 5 701 (0,5 %). Un outlier statistique n'est pas forcément une erreur.
+
+## Variable cible
+- popularity de 0 à 100 : moyenne 18,38, médiane 15, écart-type 15,89.
+- Distribution asymétrique, avec 13,66 % de zéros.
+
+## Distributions
+- danceability et tempo en cloche, energy concentrée vers les valeurs hautes, valence étalée.
+- speechiness, liveness, acousticness et instrumentalness très asymétriques.
+- Durée médiane : 225 s (quartiles : 181 et 285 s).
+
+## Année et genre
+- Entre 38 649 et 56 572 morceaux par an, sans année manquante.
+- Popularité moyenne : 10,7 (2000), 31,1 (2022), 19,9 (2023). La médiane suit la même tendance : 6, 31, 17.
+- Part de zéros : 24,3 % (2000), 4,0 % (2022), 18,2 % (2023).
+- Hypothèse pour 2023 : les titres récents n'ont pas encore accumulé leurs écoutes.
+- 82 genres de 589 à 21 852 morceaux (médiane : 15 136).
+- Forts écarts de popularité : pop 55,7, hip-hop 46,3, rock 46,2.
+
+## Autres variables catégorielles
+- key (17,4 à 19,7) et mode (18,9 contre 18,1) : faibles écarts de popularité moyenne.
+- time_signature : la mesure à 4 temps domine (1 010 673 morceaux) avec une moyenne de 18,7, contre 15,3 à 17,7 pour les autres valeurs.
+
+## Relations avec la popularité
+- Corrélations de Pearson faibles, sauf year (0,35). Puis instrumentalness (-0,15), duration_ms (-0,12), loudness (0,10), danceability (0,10).
+- L'analyse par tranches montre des effets non linéaires que Pearson résume mal :
+  - energy : maximum vers 0,6-0,7 (20,2), plus bas aux extrêmes ;
+  - valence : courbe en cloche, maximum vers 0,3-0,4 (19,7) ;
+  - acousticness : maximum vers 0,1-0,2 (21,7), puis baisse jusqu'à 14,8 ;
+  - danceability : tendance globalement croissante (14,7 à 23,3) ;
+  - instrumentalness : baisse de 20,3 à 14,0, avec une remontée dans la dernière tranche (15,6).
+- Ces écarts sont des associations, pas des effets causaux.
+
+## Redondance entre variables
+energy et loudness (0,78), energy et acousticness (-0,75), loudness et acousticness (-0,62). Risque d'instabilité des coefficients en régression linéaire.
+
+## Artistes
+- 64 159 artistes, médiane de 6 morceaux, maximum 4 058 ("Traditional", étiquette générique à exclure de l'enrichissement).
+- Pour les artistes ayant au moins 2 morceaux, la popularité moyenne de leurs autres titres donne un R² de 0,667. Ce diagnostic, calculé sur toutes les données, n'est pas un résultat de modèle.
+- Conséquence : un découpage aléatoire risque de surestimer la performance sur un artiste inconnu.
+
+## Limites
+- Échantillon possiblement non représentatif du catalogue Spotify (effectifs par genre inégaux).
+- Popularité mesurée à une date donnée.
+
+## Suites
+Couche Silver (traitement des anomalies), enrichissement Wikidata, puis modélisation avec un protocole de découpage tenant compte des artistes.
