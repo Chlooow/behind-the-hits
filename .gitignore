@@ -1,0 +1,28 @@
+# Environnement
+.venv/
+__pycache__/
+*.pyc
+.python-version
+
+# Outils
+.ruff_cache/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Données et artefacts lourds (reproductibles via main.py)
+data/
+models/
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Secrets (token Kaggle, clé API Last.fm)
+.env
+kaggle.json
+*.key
+
+# IDE et système
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

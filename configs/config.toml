@@ -1,0 +1,15 @@
+[project]
+seed = 42
+
+[paths]
+raw = "data/raw"
+bronze = "data/bronze"
+silver = "data/silver"
+gold = "data/gold"
+
+[spark]
+master = "local[4]"
+app_name = "behind-the-hits"
+driver_memory = "3g"
+shuffle_partitions = 16
+ui_enabled = false
