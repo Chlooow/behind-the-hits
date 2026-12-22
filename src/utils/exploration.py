@@ -1,7 +1,9 @@
 from pathlib import Path
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
+from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.stat import Correlation
 
 NUMERIC_COLUMNS = [
     "popularity", "year", "danceability", "energy", "key", "loudness", "mode",
@@ -9,11 +11,28 @@ NUMERIC_COLUMNS = [
     "tempo", "duration_ms", "time_signature",
 ]
 
+AUDIO_COLUMNS = ["danceability", "energy", "loudness", "speechiness", "acousticness",
+                 "instrumentalness", "liveness", "valence", "tempo"]
+
+def correlation_matrix(df: DataFrame, columns: list[str] = NUMERIC_COLUMNS, method: str = "pearson"):
+    vectors = VectorAssembler(inputCols=columns, outputCol="features").transform(df).select("features")
+    return columns, Correlation.corr(vectors, "features", method).head()[0].toArray()
+
+def anomaly_group_profile(df: DataFrame) -> DataFrame:
+    group = (
+        F.when((F.col("tempo") == 0) | (F.col("time_signature") == 0), "audio nul")
+        .when(F.col("loudness") > 0, "loudness > 0")
+        .otherwise("normal")
+    )
+    return df.groupBy(group.alias("groupe")).agg(
+        F.count("*").alias("morceaux"),
+        F.round(F.avg("popularity"), 2).alias("popularite_moy"),
+        *[F.round(F.avg(c), 3).alias(c) for c in AUDIO_COLUMNS],
+    )
 
 def read_bronze(spark: SparkSession, cfg: dict) -> DataFrame:
     path = str(Path(cfg["paths"]["bronze"]) / "spotify")
     return spark.read.parquet(path).drop("_corrupt_record")
-
 
 def duplicate_report(df: DataFrame) -> DataFrame:
     rows = [
@@ -127,4 +146,28 @@ def correlations(df: DataFrame) -> DataFrame:
     rows = [(c, round(df.stat.corr(c, "popularity"), 4)) for c in features]
     return df.sparkSession.createDataFrame(rows, ["variable", "correlation_pearson"]).orderBy(
         F.desc(F.abs(F.col("correlation_pearson")))
+    )
+
+def artist_effect(df: DataFrame) -> DataFrame:
+    by_artist = Window.partitionBy("artist_name")
+    tracks = (
+        df.withColumn("n", F.count("*").over(by_artist))
+        .withColumn("total", F.sum("popularity").over(by_artist))
+        .filter(F.col("n") >= 2)
+        .withColumn("loo_mean", (F.col("total") - F.col("popularity")) / (F.col("n") - 1))
+        .withColumn(
+            "tranche_artiste",
+            F.when(F.col("n") <= 5, "2-5").when(F.col("n") <= 20, "6-20").otherwise("21+"),
+        )
+    )
+    return (
+        tracks.rollup("tranche_artiste")
+        .agg(
+            F.count("*").alias("morceaux"),
+            F.round(F.corr("loo_mean", "popularity"), 4).alias("correlation"),
+            F.round(1 - F.avg((F.col("popularity") - F.col("loo_mean")) ** 2) / F.var_pop("popularity"), 4)
+            .alias("r2_artiste"),
+        )
+        .withColumn("tranche_artiste", F.coalesce("tranche_artiste", F.lit("tous")))
+        .orderBy("tranche_artiste")
     )
