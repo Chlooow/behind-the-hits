@@ -9,13 +9,23 @@ from src.spark import get_spark
 from src.ingestion import build_bronze, download_raw # inspect_corrupt
 # nettoyage
 from src.preprocessing import build_silver
+# base
+from src.baseline import run_baseline
+# nos models de prediction
+from src.models import run_curves, run_model
 
+MODELS = ["linear", "rf", "gbt"]
 
-STEPS = {"download": lambda spark, cfg: download_raw(cfg),
-         "bronze": build_bronze,
-        #  "inspect": inspect_corrupt,
-        "silver": build_silver,
-        "split": build_split,
+STEPS = {
+    "download": lambda spark, cfg: download_raw(cfg),
+    "bronze": build_bronze,
+    "silver": build_silver,
+    "split": build_split,
+    "baseline": run_baseline,
+    **{name: lambda spark, cfg, n=name: run_model(spark, cfg, n) for name in MODELS},
+    **{f"{name}_debug": lambda spark, cfg, n=name: run_model(spark, cfg, n, debug=True)
+       for name in MODELS},
+    "curves": run_curves,
 }
 
 def main() -> None:

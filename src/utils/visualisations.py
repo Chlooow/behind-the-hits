@@ -42,6 +42,16 @@ def heatmap(matrix, labels: list[str], title: str) -> Figure:
     fig.tight_layout()
     return fig
 
+def curve_chart(rows: list[dict], test_splits: list[str], name: str) -> Figure:
+    fig, ax = plt.subplots(figsize=(8, 4))
+    for serie in ["train", *test_splits]:
+        ax.plot([r["fraction"] * 100 for r in rows], [r[serie] for r in rows],
+                marker="o", label=serie)
+    ax.set(title=f"Courbe d'apprentissage : {name}", xlabel="Part du train (%)", ylabel="RMSE")
+    ax.legend()
+    fig.tight_layout()
+    return fig
+
 def save_figure(fig: Figure, name: str) -> Path:
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     path = FIGURES_DIR / f"{name}.png"
