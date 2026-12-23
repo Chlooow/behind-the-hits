@@ -78,3 +78,24 @@ energy et loudness (0,78), energy et acousticness (-0,75), loudness et acousticn
 
 ## Suites
 Couche Silver (traitement des anomalies), enrichissement Wikidata, puis modélisation avec un protocole de découpage tenant compte des artistes.
+
+Couche Silver
+Objectif
+
+Neutraliser les valeurs issues d'analyses audio probablement en échec, sans supprimer de lignes.
+
+Méthode
+
+Pour les morceaux avec tempo = 0 ou time_signature = 0, mise à null de danceability, speechiness, valence, tempo et time_signature. Écriture en Parquet (python main.py --steps silver).
+
+Résultat
+
+1 159 764 lignes conservées et 1 228 valeurs nulles dans chacune des cinq colonnes.
+
+Choix
+loudness > 0, popularités à 0 et durées extrêmes conservées.
+Imputation reportée dans le pipeline MLlib, ajustée sur le train uniquement.
+Protocole prévu
+Découpage combiné : 10 % des artistes réservés (test « inconnus »), puis 80/20 sur le reste (train et test « connus »).
+Métriques aussi calculées sur le test sans les popularités à 0, sans réentraînement.
+Ajout de log(duration_ms) aux variables.

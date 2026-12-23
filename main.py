@@ -1,15 +1,21 @@
 import argparse
 
 from src.config import load_config
+from src.split import build_split
 
 # config de spark
 from src.spark import get_spark
 # pour load les données via kaggle
 from src.ingestion import build_bronze, download_raw # inspect_corrupt
+# nettoyage
+from src.preprocessing import build_silver
+
 
 STEPS = {"download": lambda spark, cfg: download_raw(cfg),
          "bronze": build_bronze,
         #  "inspect": inspect_corrupt,
+        "silver": build_silver,
+        "split": build_split,
 }
 
 def main() -> None:
