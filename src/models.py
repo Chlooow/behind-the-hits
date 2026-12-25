@@ -10,11 +10,14 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from src.baseline import TEST_SPLITS, evaluate
-from src.features import feature_stages, enriched_stages
+from src.features import feature_stages, enriched_stages, add_artist_history, history_stages
 from src.utils.visualisations import curve_chart, save_figure
 
 SEED = 42
 FRACTIONS = [0.1, 0.25, 0.5, 1.0]
+
+POPULAR_THRESHOLD = 50
+VARIANTS = {"spotify": feature_stages, "enriched": enriched_stages, "history": history_stages}
 
 ESTIMATORS = {
     "linear": (LinearRegression, {"regParam": 0.01, "elasticNetParam": 0.5},
@@ -95,15 +98,18 @@ def feature_importances(model, prepared: DataFrame) -> list[dict]:
 #     prepared.unpersist()
 
 def run_model(spark: SparkSession, cfg: dict, name: str, debug: bool = False,
-              enriched: bool = False) -> None:
+              variant: str = "spotify") -> None:
     data = read_split(spark, cfg)
+    if variant == "history":
+        data = add_artist_history(data).cache()
     train = data.filter(F.col("split") == "train")
     if debug:
         train = train.sample(fraction=0.01, seed=SEED)
-    label = f"{name}_enriched" if enriched else name
+    suffix = "" if variant == "spotify" else f"_{variant}"
+    label = f"{name}{suffix}"
 
     start = time.time()
-    features = Pipeline(stages=enriched_stages() if enriched else feature_stages()).fit(train)
+    features = Pipeline(stages=VARIANTS[variant]()).fit(train)
     prepared = prepare(features, train).cache()
     fitted = (make_estimator(name) if debug else make_search(name)).fit(prepared)
     duration = round(time.time() - start, 1)
@@ -115,16 +121,21 @@ def run_model(spark: SparkSession, cfg: dict, name: str, debug: bool = False,
     results = []
     for split in TEST_SPLITS:
         rows = data.filter(F.col("split") == split)
-        subsets = {split: rows, f"{split}_wikidata": rows.filter(F.col("wikidata_id").isNotNull())}
+        subsets = {
+            split: rows,
+            f"{split}_wikidata": rows.filter(F.col("wikidata_id").isNotNull()),
+            f"{split}_popular": rows.filter(F.col("popularity") >= POPULAR_THRESHOLD),
+        }
         for subset, subset_rows in subsets.items():
             test = prepare(features, subset_rows).cache()
-            metrics = evaluate(model.transform(test))
+            predictions = model.transform(test)
+            bias = predictions.agg(F.avg(F.col("prediction") - F.col("popularity"))).first()[0]
+            metrics = {**evaluate(predictions), "bias": round(bias, 4)}
             print(subset, metrics)
             results.append({"model": label, "split": subset, "train_seconds": duration, **metrics})
             if name == "gbt" and not debug and subset == split:
                 errors = model.evaluateEachIteration(test, "squared")
-                folder = f"{split}_enriched" if enriched else split
-                save_rows(spark, cfg, "gbt_iterations", folder, [
+                save_rows(spark, cfg, "gbt_iterations", f"{split}{suffix}", [
                     {"model": label, "split": split, "trees": i + 1, "rmse": float(mse) ** 0.5}
                     for i, mse in enumerate(errors)
                 ])

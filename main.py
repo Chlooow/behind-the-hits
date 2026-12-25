@@ -28,8 +28,10 @@ STEPS = {
     "curves": run_curves,
     "wikidata": collect_wikidata,
     "enrich": build_enriched,
-    **{f"{name}_enriched": lambda spark, cfg, n=name: run_model(spark, cfg, n, enriched=True)
-       for name in MODELS},
+    # **{f"{name}_enriched": lambda spark, cfg, n=name: run_model(spark, cfg, n, enriched=True)
+    #    for name in MODELS},
+        **{f"{name}_{variant}": lambda spark, cfg, n=name, v=variant: run_model(spark, cfg, n, variant=v)
+       for name in MODELS for variant in ("enriched", "history")},
 }
 
 def main() -> None:
