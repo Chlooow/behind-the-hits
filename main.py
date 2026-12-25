@@ -12,7 +12,9 @@ from src.preprocessing import build_silver, build_enriched
 # base
 from src.baseline import run_baseline
 # nos models de prediction
-from src.models import run_curves, run_model
+from src.models import run_curves, run_model, run_combined
+# dashboard databricks
+from src.dashboard import export_dashboard
 
 MODELS = ["linear", "rf", "gbt"]
 
@@ -30,8 +32,10 @@ STEPS = {
     "enrich": build_enriched,
     # **{f"{name}_enriched": lambda spark, cfg, n=name: run_model(spark, cfg, n, enriched=True)
     #    for name in MODELS},
-        **{f"{name}_{variant}": lambda spark, cfg, n=name, v=variant: run_model(spark, cfg, n, variant=v)
+    **{f"{name}_{variant}": lambda spark, cfg, n=name, v=variant: run_model(spark, cfg, n, variant=v)
        for name in MODELS for variant in ("enriched", "history")},
+    **{f"{name}_combined": lambda spark, cfg, n=name: run_combined(spark, cfg, n) for name in MODELS},
+    "dashboard": export_dashboard,
 }
 
 def main() -> None:

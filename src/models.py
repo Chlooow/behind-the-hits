@@ -15,8 +15,8 @@ from src.utils.visualisations import curve_chart, save_figure
 
 SEED = 42
 FRACTIONS = [0.1, 0.25, 0.5, 1.0]
-
 POPULAR_THRESHOLD = 50
+ID_COLUMNS = ["track_id", "artist_name", "track_name", "year", "genre", "split"]
 VARIANTS = {"spotify": feature_stages, "enriched": enriched_stages, "history": history_stages}
 
 ESTIMATORS = {
@@ -52,8 +52,8 @@ def save_rows(spark: SparkSession, cfg: dict, folder: str, name: str, rows: list
     path = str(Path(cfg["paths"]["gold"]) / folder / name)
     spark.createDataFrame(rows).write.mode("overwrite").parquet(path)
 
-def prepare(features, data: DataFrame) -> DataFrame:
-    return features.transform(data).select("features", "popularity")
+def prepare(features, data: DataFrame, keep: list[str] | None = None) -> DataFrame:
+    return features.transform(data).select("features", "popularity", *(keep or []))
 
 def feature_importances(model, prepared: DataFrame) -> list[dict]:
     attrs = prepared.schema["features"].metadata["ml_attr"]["attrs"]
@@ -172,3 +172,55 @@ def run_curves(spark: SparkSession, cfg: dict) -> None:
         fig = curve_chart(rows, TEST_SPLITS, name)
         save_figure(fig, f"courbe_{name}")
         plt.close(fig)
+
+def fit_model(train: DataFrame, name: str, variant: str, debug: bool = False):
+    features = Pipeline(stages=VARIANTS[variant]()).fit(train)
+    prepared = prepare(features, train).cache()
+    fitted = (make_estimator(name) if debug else make_search(name)).fit(prepared)
+    model = fitted if debug else fitted.bestModel
+    print(f"{name} {variant} : {({p: model.getOrDefault(p) for p in ESTIMATORS[name][2]})}")
+    return features, model, prepared
+
+def score(predictions: DataFrame, label: str, subset: str, duration: float) -> dict:
+    bias = predictions.agg(F.avg(F.col("prediction") - F.col("popularity"))).first()[0]
+    metrics = {**evaluate(predictions), "bias": round(bias, 4)}
+    print(subset, metrics)
+    return {"model": label, "split": subset, "train_seconds": duration, **metrics}
+
+def test_subsets(data: DataFrame):
+    for split in TEST_SPLITS:
+        rows = data.filter(F.col("split") == split)
+        yield split, rows
+        yield f"{split}_wikidata", rows.filter(F.col("wikidata_id").isNotNull())
+        yield f"{split}_popular", rows.filter(F.col("popularity") >= POPULAR_THRESHOLD)
+
+def run_combined(spark: SparkSession, cfg: dict, name: str) -> None:
+    data = add_artist_history(read_split(spark, cfg)).cache()
+    train = data.filter(F.col("split") == "train")
+    label = f"{name}_combined"
+
+    start = time.time()
+    fitted = {}
+    for variant in ("enriched", "history"):
+        features, model, prepared = fit_model(train, name, variant)
+        prepared.unpersist()
+        fitted[variant] = (features, model)
+    duration = round(time.time() - start, 1)
+    print(f"{label} : entraînement {duration} s")
+
+    def predict(variant: str, rows: DataFrame) -> DataFrame:
+        features, model = fitted[variant]
+        prepared = prepare(features, rows, ID_COLUMNS + ["wikidata_id"])
+        return model.transform(prepared).drop("features")
+
+    test = data.filter(F.col("split") != "train")
+    predictions = predict("history", test.filter(F.col("artist_missing") == 0)).unionByName(
+        predict("enriched", test.filter(F.col("artist_missing") == 1))
+    ).cache()
+
+    results = [score(rows, label, subset, duration) for subset, rows in test_subsets(predictions)]
+    save_rows(spark, cfg, "results", label, results)
+    path = str(Path(cfg["paths"]["gold"]) / "predictions" / label)
+    predictions.drop("wikidata_id").write.mode("overwrite").parquet(path)
+    predictions.unpersist()
+    data.unpersist()
