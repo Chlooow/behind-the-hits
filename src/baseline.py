@@ -7,11 +7,9 @@ from pyspark.sql import functions as F
 METRICS = ["mae", "rmse", "r2"]
 TEST_SPLITS = ["test_known", "test_unknown"]
 
-
 def evaluate(predictions: DataFrame) -> dict[str, float]:
     evaluator = RegressionEvaluator(labelCol="popularity", predictionCol="prediction")
     return {m: round(evaluator.setMetricName(m).evaluate(predictions), 4) for m in METRICS}
-
 
 def run_baseline(spark: SparkSession, cfg: dict) -> None:
     data = spark.read.parquet(str(Path(cfg["paths"]["gold"]) / "spotify_split"))

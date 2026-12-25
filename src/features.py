@@ -20,3 +20,25 @@ def feature_stages() -> list:
         OneHotEncoder(inputCols=indexed, outputCols=encoded),
         VectorAssembler(inputCols=NUMERIC_FEATURES + encoded, outputCol="features"),
     ]
+
+# enrichissement
+def enriched_stages() -> list:
+    *stages, assembler = feature_stages()
+    categories = ["country", "artist_kind"]
+    indexed = [f"{c}_index" for c in categories]
+    encoded = [f"{c}_vector" for c in categories]
+    assembler.setInputCols(
+        assembler.getInputCols() + ["start_year_imputed", "start_year_missing"] + encoded
+    )
+    return stages + [
+        SQLTransformer(statement=(
+            "SELECT *, coalesce(artist_country, 'unknown') AS country, "
+            "coalesce(artist_type, 'unknown') AS artist_kind, "
+            "cast(artist_start_year AS double) AS start_year, "
+            "cast(artist_start_year IS NULL AS int) AS start_year_missing FROM __THIS__"
+        )),
+        Imputer(inputCols=["start_year"], outputCols=["start_year_imputed"], strategy="median"),
+        StringIndexer(inputCols=categories, outputCols=indexed, handleInvalid="keep"),
+        OneHotEncoder(inputCols=indexed, outputCols=encoded),
+        assembler,
+    ]

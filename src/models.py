@@ -10,7 +10,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from src.baseline import TEST_SPLITS, evaluate
-from src.features import feature_stages
+from src.features import feature_stages, enriched_stages
 from src.utils.visualisations import curve_chart, save_figure
 
 SEED = 42
@@ -40,8 +40,10 @@ def make_search(name: str) -> TrainValidationSplit:
         trainRatio=0.8, seed=SEED,
     )
 
+# def read_split(spark: SparkSession, cfg: dict) -> DataFrame:
+#     return spark.read.parquet(str(Path(cfg["paths"]["gold"]) / "spotify_split"))
 def read_split(spark: SparkSession, cfg: dict) -> DataFrame:
-    return spark.read.parquet(str(Path(cfg["paths"]["gold"]) / "spotify_split"))
+    return spark.read.parquet(str(Path(cfg["paths"]["gold"]) / "spotify_enriched"))
 
 def save_rows(spark: SparkSession, cfg: dict, folder: str, name: str, rows: list[dict]) -> None:
     path = str(Path(cfg["paths"]["gold"]) / folder / name)
@@ -56,40 +58,82 @@ def feature_importances(model, prepared: DataFrame) -> list[dict]:
     values = model.featureImportances.toArray()
     return [{"feature": names[i], "importance": float(v)} for i, v in enumerate(values)]
 
-def run_model(spark: SparkSession, cfg: dict, name: str, debug: bool = False) -> None:
+# def run_model(spark: SparkSession, cfg: dict, name: str, debug: bool = False) -> None:
+#     data = read_split(spark, cfg)
+#     train = data.filter(F.col("split") == "train")
+#     if debug:
+#         train = train.sample(fraction=0.01, seed=SEED)
+
+#     start = time.time()
+#     features = Pipeline(stages=feature_stages()).fit(train)
+#     prepared = prepare(features, train).cache()
+#     fitted = (make_estimator(name) if debug else make_search(name)).fit(prepared)
+#     duration = round(time.time() - start, 1)
+
+#     model = fitted if debug else fitted.bestModel
+#     best = {p: model.getOrDefault(p) for p in ESTIMATORS[name][2]}
+#     print(f"{name} : {best}, entraînement {duration} s")
+
+#     results = []
+#     for split in TEST_SPLITS:
+#         test = prepare(features, data.filter(F.col("split") == split)).cache()
+#         metrics = evaluate(model.transform(test))
+#         print(split, metrics)
+#         results.append({"model": name, "split": split, "train_seconds": duration, **metrics})
+#         if name == "gbt" and not debug:
+#             errors = model.evaluateEachIteration(test, "squared")
+#             save_rows(spark, cfg, "gbt_iterations", split, [
+#                 {"split": split, "trees": i + 1, "rmse": float(mse) ** 0.5}
+#                 for i, mse in enumerate(errors)
+#             ])
+#         test.unpersist()
+
+#     if not debug:
+#         save_rows(spark, cfg, "results", name, results)
+#         if name != "linear":
+#             save_rows(spark, cfg, "importances", name, feature_importances(model, prepared))
+#     prepared.unpersist()
+
+def run_model(spark: SparkSession, cfg: dict, name: str, debug: bool = False,
+              enriched: bool = False) -> None:
     data = read_split(spark, cfg)
     train = data.filter(F.col("split") == "train")
     if debug:
         train = train.sample(fraction=0.01, seed=SEED)
+    label = f"{name}_enriched" if enriched else name
 
     start = time.time()
-    features = Pipeline(stages=feature_stages()).fit(train)
+    features = Pipeline(stages=enriched_stages() if enriched else feature_stages()).fit(train)
     prepared = prepare(features, train).cache()
     fitted = (make_estimator(name) if debug else make_search(name)).fit(prepared)
     duration = round(time.time() - start, 1)
 
     model = fitted if debug else fitted.bestModel
     best = {p: model.getOrDefault(p) for p in ESTIMATORS[name][2]}
-    print(f"{name} : {best}, entraînement {duration} s")
+    print(f"{label} : {best}, entraînement {duration} s")
 
     results = []
     for split in TEST_SPLITS:
-        test = prepare(features, data.filter(F.col("split") == split)).cache()
-        metrics = evaluate(model.transform(test))
-        print(split, metrics)
-        results.append({"model": name, "split": split, "train_seconds": duration, **metrics})
-        if name == "gbt" and not debug:
-            errors = model.evaluateEachIteration(test, "squared")
-            save_rows(spark, cfg, "gbt_iterations", split, [
-                {"split": split, "trees": i + 1, "rmse": float(mse) ** 0.5}
-                for i, mse in enumerate(errors)
-            ])
-        test.unpersist()
+        rows = data.filter(F.col("split") == split)
+        subsets = {split: rows, f"{split}_wikidata": rows.filter(F.col("wikidata_id").isNotNull())}
+        for subset, subset_rows in subsets.items():
+            test = prepare(features, subset_rows).cache()
+            metrics = evaluate(model.transform(test))
+            print(subset, metrics)
+            results.append({"model": label, "split": subset, "train_seconds": duration, **metrics})
+            if name == "gbt" and not debug and subset == split:
+                errors = model.evaluateEachIteration(test, "squared")
+                folder = f"{split}_enriched" if enriched else split
+                save_rows(spark, cfg, "gbt_iterations", folder, [
+                    {"model": label, "split": split, "trees": i + 1, "rmse": float(mse) ** 0.5}
+                    for i, mse in enumerate(errors)
+                ])
+            test.unpersist()
 
     if not debug:
-        save_rows(spark, cfg, "results", name, results)
+        save_rows(spark, cfg, "results", label, results)
         if name != "linear":
-            save_rows(spark, cfg, "importances", name, feature_importances(model, prepared))
+            save_rows(spark, cfg, "importances", label, feature_importances(model, prepared))
     prepared.unpersist()
 
 def learning_curve(spark: SparkSession, cfg: dict, name: str) -> list[dict]:

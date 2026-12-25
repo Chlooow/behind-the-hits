@@ -1,5 +1,11 @@
 import shutil
+import json
+import time
 from pathlib import Path
+
+# pour l'ingestion de l'enrichissement
+import dlt
+import requests
 
 import kagglehub
 from pyspark.sql import DataFrame, SparkSession
@@ -34,6 +40,63 @@ SCHEMA = StructType([
     StructField("time_signature", IntegerType()),
     StructField("_corrupt_record", StringType()),
 ])
+
+# pour l'ingestion de l'enrichissement
+ENDPOINT = "https://query.wikidata.org/sparql"
+HEADERS = {
+    "User-Agent": "behind-the-hits/1.0 (university project)",
+    "Accept": "application/sparql-results+json",
+}
+TOP_ARTISTS = 10_000
+BATCH_SIZE = 50
+LOAD_SIZE = 500
+EXCLUDED = ["Traditional", "Various Artists"]
+SCHEMA = {
+    "name": {"data_type": "text"},
+    "item": {"data_type": "text"},
+    "artist_type": {"data_type": "text"},
+    "country": {"data_type": "text"},
+    "start_year": {"data_type": "bigint"},
+}
+
+QUERY = """
+SELECT DISTINCT ?name ?item ?type ?country ?date WHERE {
+  VALUES ?label { %s }
+  ?item rdfs:label ?label .
+  {
+    ?item wdt:P31 wd:Q5 ; wdt:P106/wdt:P279* wd:Q639669 .
+    BIND("solo" AS ?type)
+    OPTIONAL { ?item wdt:P27 ?place . ?place rdfs:label ?country . FILTER(LANG(?country) = "en") }
+    OPTIONAL { ?item wdt:P569 ?date }
+  } UNION {
+    ?item wdt:P31/wdt:P279* wd:Q215380 .
+    BIND("group" AS ?type)
+    OPTIONAL { ?item wdt:P495 ?place . ?place rdfs:label ?country . FILTER(LANG(?country) = "en") }
+    OPTIONAL { ?item wdt:P571 ?date }
+  }
+  BIND(STR(?label) AS ?name)
+}
+"""
+
+# QUERY = """
+# SELECT ?name ?item ?type ?country ?date WHERE {
+#   VALUES ?label { %s }
+#   ?item rdfs:label ?label .
+#   {
+#     ?item wdt:P31 wd:Q5 ; wdt:P106/wdt:P279* wd:Q639669 .
+#     BIND("solo" AS ?type)
+#     OPTIONAL { ?item wdt:P27 ?place }
+#     OPTIONAL { ?item wdt:P569 ?date }
+#   } UNION {
+#     ?item wdt:P31/wdt:P279* wd:Q215380 .
+#     BIND("group" AS ?type)
+#     OPTIONAL { ?item wdt:P495 ?place }
+#     OPTIONAL { ?item wdt:P571 ?date }
+#   }
+#   OPTIONAL { ?place rdfs:label ?country . FILTER(LANG(?country) = "en") }
+#   BIND(STR(?label) AS ?name)
+# }
+# """
 
 def download_raw(cfg: dict) -> None:
     raw_dir = Path(cfg["paths"]["raw"])
@@ -73,3 +136,86 @@ def check_bronze(df: DataFrame) -> None:
 #     bad.select("_corrupt_record").show(15, truncate=200, vertical=False)
 #     bad.groupBy("genre").count().orderBy(F.desc("count")).show(10)
 #     bad.groupBy("year").count().orderBy(F.desc("count")).show(10)
+
+# -------------
+
+# ingestion enrichissement
+
+def raw_dir(cfg: dict) -> Path:
+    return Path(cfg["paths"]["raw"]) / "wikidata"
+
+
+def top_artists(spark: SparkSession, cfg: dict) -> list[str]:
+    silver = spark.read.parquet(str(Path(cfg["paths"]["silver"]) / "spotify"))
+    rows = (
+        silver.filter(F.col("artist_name").isNotNull() & ~F.col("artist_name").isin(EXCLUDED))
+        .groupBy("artist_name")
+        .count()
+        .orderBy(F.desc("count"), "artist_name")
+        .limit(TOP_ARTISTS)
+        .collect()
+    )
+    return [row["artist_name"] for row in rows]
+
+
+def build_query(names: list[str]) -> str:
+    labels = " ".join(
+        f"{json.dumps(name, ensure_ascii=False)}@{lang}" for name in names for lang in ("en", "mul")
+    )
+    return QUERY % labels
+
+
+def fetch(names: list[str], attempts: int = 4) -> list[dict]:
+    for attempt in range(attempts):
+        try:
+            response = requests.post(
+                ENDPOINT, data={"query": build_query(names)}, headers=HEADERS, timeout=90
+            )
+            response.raise_for_status()
+            return response.json()["results"]["bindings"]
+        except (requests.RequestException, ValueError) as error:
+            if attempt == attempts - 1:
+                raise
+            print(f"nouvelle tentative après erreur : {error}")
+            time.sleep(15 * (attempt + 1))
+
+
+def parse(binding: dict) -> dict:
+    value = lambda key: binding.get(key, {}).get("value")
+    date = value("date")
+    year = int(date[:4]) if date and date[:4].isdigit() else None
+    return {
+        "name": value("name"),
+        "item": value("item"),
+        "artist_type": value("type"),
+        "country": value("country"),
+        "start_year": year,
+    }
+
+
+@dlt.resource(name="artists", write_disposition="append", columns=SCHEMA)
+def artists(names: list[str]):
+    done = dlt.current.resource_state().setdefault("done", {})
+    for start in range(0, len(names), BATCH_SIZE):
+        batch = [name for name in names[start:start + BATCH_SIZE] if name not in done]
+        if not batch:
+            continue
+        yield [parse(binding) for binding in fetch(batch)]
+        done.update(dict.fromkeys(batch, True))
+        time.sleep(1)
+
+
+def collect_wikidata(spark: SparkSession, cfg: dict) -> None:
+    names = top_artists(spark, cfg)
+    folder = raw_dir(cfg).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    pipeline = dlt.pipeline(
+        pipeline_name="wikidata",
+        pipelines_dir=str(folder / "_state"),
+        destination=dlt.destinations.filesystem(bucket_url=folder.as_uri()),
+        dataset_name="wikidata",
+    )
+    for start in range(0, len(names), LOAD_SIZE):
+        chunk = names[start:start + LOAD_SIZE]
+        pipeline.run(artists(chunk), loader_file_format="parquet")
+        print(f"{start + len(chunk)}/{len(names)} artistes traités")

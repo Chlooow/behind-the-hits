@@ -5,10 +5,10 @@ from src.split import build_split
 
 # config de spark
 from src.spark import get_spark
-# pour load les données via kaggle
-from src.ingestion import build_bronze, download_raw # inspect_corrupt
+# pour load les données via kaggle et l'enchissement
+from src.ingestion import build_bronze, download_raw, collect_wikidata # inspect_corrupt
 # nettoyage
-from src.preprocessing import build_silver
+from src.preprocessing import build_silver, build_enriched
 # base
 from src.baseline import run_baseline
 # nos models de prediction
@@ -26,6 +26,10 @@ STEPS = {
     **{f"{name}_debug": lambda spark, cfg, n=name: run_model(spark, cfg, n, debug=True)
        for name in MODELS},
     "curves": run_curves,
+    "wikidata": collect_wikidata,
+    "enrich": build_enriched,
+    **{f"{name}_enriched": lambda spark, cfg, n=name: run_model(spark, cfg, n, enriched=True)
+       for name in MODELS},
 }
 
 def main() -> None:
