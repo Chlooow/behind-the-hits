@@ -2,7 +2,7 @@ import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-from pyspark.ml import Pipeline
+from pyspark.ml import Pipeline, PipelineModel
 from pyspark.ml.evaluation import RegressionEvaluator
 from pyspark.ml.regression import GBTRegressor, LinearRegression, RandomForestRegressor
 from pyspark.ml.tuning import ParamGridBuilder, TrainValidationSplit
@@ -96,6 +96,11 @@ def feature_importances(model, prepared: DataFrame) -> list[dict]:
 #         if name != "linear":
 #             save_rows(spark, cfg, "importances", name, feature_importances(model, prepared))
 #     prepared.unpersist()
+
+def save_model(cfg: dict, name: str, features: PipelineModel, model) -> None:
+    path = str(Path(cfg["paths"].get("models", "models")) / name)
+    PipelineModel(stages=[*features.stages, model]).write().overwrite().save(path)
+    print(f"Modèle sauvegardé : {path}")
 
 def run_model(spark: SparkSession, cfg: dict, name: str, debug: bool = False,
               variant: str = "spotify") -> None:
@@ -205,6 +210,7 @@ def run_combined(spark: SparkSession, cfg: dict, name: str) -> None:
         features, model, prepared = fit_model(train, name, variant)
         prepared.unpersist()
         fitted[variant] = (features, model)
+        save_model(cfg, f"{label}/{variant}", features, model)
     duration = round(time.time() - start, 1)
     print(f"{label} : entraînement {duration} s")
 
