@@ -12,7 +12,7 @@ from src.preprocessing import build_silver, build_enriched
 # base
 from src.baseline import run_baseline
 # nos models de prediction
-from src.models import run_curves, run_model, run_combined, run_bootstrap
+from src.models import run_curves, run_model, run_combined, run_bootstrap, run_extra
 # dashboard databricks
 from src.dashboard import export_dashboard
 
