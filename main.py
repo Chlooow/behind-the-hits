@@ -37,6 +37,7 @@ STEPS = {
     **{f"{name}_combined": lambda spark, cfg, n=name: run_combined(spark, cfg, n) for name in MODELS},
     "dashboard": export_dashboard,
     "bootstrap": run_bootstrap,
+    "extra": run_extra,
 }
 
 def main() -> None:

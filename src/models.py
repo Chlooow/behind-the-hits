@@ -10,7 +10,7 @@ from pyspark.sql import DataFrame, SparkSession, Column
 from pyspark.sql import functions as F
 
 from src.baseline import TEST_SPLITS, evaluate
-from src.features import feature_stages, enriched_stages, add_artist_history, history_stages
+from src.features import feature_stages, enriched_stages, add_artist_history, history_stages, VectorAssembler
 from src.utils.visualisations import curve_chart, save_figure
 
 SEED = 42
@@ -24,6 +24,10 @@ REPLICATES = 200
 POISSON_CDF = [0.367879, 0.735759, 0.919699, 0.981012, 0.996340, 0.999406, 0.999917]
 BOOTSTRAP_VARIANTS = {"a": "spotify", "b": "enriched"}
 BOOTSTRAP_MODELS = ["linear", "gbt"]
+
+# expériences complémentaires : acoustique et découpage temporel
+CONTEXT_PREFIXES = ("year", "genre")
+LAST_TRAIN_YEAR = 2020
 
 
 ESTIMATORS = {
@@ -292,3 +296,42 @@ def run_bootstrap(spark: SparkSession, cfg: dict) -> None:
         errors.unpersist()
         print(f"Bootstrap {name}")
         spark.read.parquet(path).show()
+
+# ----------
+
+def stages_with(keep) -> list:
+    stages = feature_stages()
+    assembler = next(s for s in stages if isinstance(s, VectorAssembler))
+    assembler.setInputCols([c for c in assembler.getInputCols() if keep(c)])
+    print(assembler.getInputCols())
+    return stages
+
+def run_extra(spark: SparkSession, cfg: dict) -> None:
+    data = read_split(spark, cfg)
+    random_train = data.filter(F.col("split") == "train")
+    random_tests = {s: data.filter(F.col("split") == s) for s in TEST_SPLITS}
+    past = data.filter(F.col("year") <= LAST_TRAIN_YEAR)
+    recent = {"recent": data.filter(F.col("year") > LAST_TRAIN_YEAR)}
+    experiments = {
+        "audio_seul": (random_train, random_tests, lambda c: not c.startswith(CONTEXT_PREFIXES)),
+        "sans_audio": (random_train, random_tests, lambda c: c.startswith(CONTEXT_PREFIXES)),
+        "temporel": (past, recent, lambda c: True),
+    }
+
+    mean = past.agg(F.avg("popularity")).first()[0]
+    baseline = evaluate(recent["recent"].withColumn("prediction", F.lit(mean)))
+    print("baseline temporel", baseline)
+
+    for experiment, (train, tests, keep) in experiments.items():
+        features = Pipeline(stages=stages_with(keep)).fit(train)
+        prepared = prepare(features, train).cache()
+        for name in ["linear", "gbt"]:
+            label = f"{name}_{experiment}"
+            start = time.time()
+            model = make_search(name).fit(prepared).bestModel
+            duration = round(time.time() - start, 1)
+            print(label, f"entraînement {duration} s")
+            results = [score(model.transform(prepare(features, rows)), label, subset, duration)
+                       for subset, rows in tests.items()]
+            save_rows(spark, cfg, "results_extra", label, results)
+        prepared.unpersist()
