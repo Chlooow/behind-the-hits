@@ -104,6 +104,7 @@ behind-the-hits/
 ├── models/               # modèles sauvegardés, non versionné
 ├── notebooks/            # exploration, facultatif
 ├── src/
+│   ├── eda.py
 │   ├── config.py
 │   ├── spark.py
 │   ├── ingestion.py      # données brutes, Bronze, Wikidata
