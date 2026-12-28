@@ -6,7 +6,7 @@ from pyspark.ml import Pipeline, PipelineModel
 from pyspark.ml.evaluation import RegressionEvaluator
 from pyspark.ml.regression import GBTRegressor, LinearRegression, RandomForestRegressor
 from pyspark.ml.tuning import ParamGridBuilder, TrainValidationSplit
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import DataFrame, SparkSession, Column
 from pyspark.sql import functions as F
 
 from src.baseline import TEST_SPLITS, evaluate
@@ -18,6 +18,13 @@ FRACTIONS = [0.1, 0.25, 0.5, 1.0]
 POPULAR_THRESHOLD = 50
 ID_COLUMNS = ["track_id", "artist_name", "track_name", "year", "genre", "split"]
 VARIANTS = {"spotify": feature_stages, "enriched": enriched_stages, "history": history_stages}
+
+# test
+REPLICATES = 200
+POISSON_CDF = [0.367879, 0.735759, 0.919699, 0.981012, 0.996340, 0.999406, 0.999917]
+BOOTSTRAP_VARIANTS = {"a": "spotify", "b": "enriched"}
+BOOTSTRAP_MODELS = ["linear", "gbt"]
+
 
 ESTIMATORS = {
     "linear": (LinearRegression, {"regParam": 0.01, "elasticNetParam": 0.5},
@@ -230,3 +237,58 @@ def run_combined(spark: SparkSession, cfg: dict, name: str) -> None:
     predictions.drop("wikidata_id").write.mode("overwrite").parquet(path)
     predictions.unpersist()
     data.unpersist()
+
+def squared_errors(data: DataFrame, name: str) -> DataFrame:
+    train = data.filter(F.col("split") == "train")
+    test = data.filter(F.col("split") != "train")
+    for key, variant in BOOTSTRAP_VARIANTS.items():
+        features, model, prepared = fit_model(train, name, variant)
+        prepared.unpersist()
+        error = F.pow(F.col("prediction") - F.col("popularity"), 2).alias(f"se_{key}")
+        test = model.transform(features.transform(test)).select(*test.columns, error)
+    return test
+
+def poisson_weight(uniform: Column) -> Column:
+    weight = F.when(uniform < POISSON_CDF[0], 0)
+    for k, threshold in enumerate(POISSON_CDF[1:], start=1):
+        weight = weight.when(uniform < threshold, k)
+    return weight.otherwise(len(POISSON_CDF))
+
+def resample(errors: DataFrame) -> DataFrame:
+    per_artist = errors.groupBy("split", F.lower(F.trim("artist_name")).alias("artist")).agg(
+        F.sum("se_a").alias("se_a"), F.sum("se_b").alias("se_b"), F.count("*").alias("n")
+    )
+    uniform = F.pmod(F.xxhash64("artist", "replicate"), F.lit(1_000_000)) / 1_000_000
+    replicates = F.explode(F.sequence(F.lit(1), F.lit(REPLICATES)))
+    weighted = per_artist.select("*", replicates.alias("replicate")).withColumn(
+        "w", poisson_weight(uniform)
+    )
+    observed = per_artist.withColumns({"replicate": F.lit(0), "w": F.lit(1)})
+
+    def rmse(key: str) -> Column:
+        return F.sqrt(F.sum(F.col("w") * F.col(f"se_{key}")) / F.sum(F.col("w") * F.col("n")))
+
+    return weighted.unionByName(observed).groupBy("split", "replicate").agg(
+        rmse("a").alias("rmse_a"), rmse("b").alias("rmse_b")
+    ).withColumn("gain", F.col("rmse_a") - F.col("rmse_b"))
+
+def summarize(samples: DataFrame) -> DataFrame:
+    observed = samples.filter(F.col("replicate") == 0).select(
+        "split", "rmse_a", "rmse_b", F.col("gain").alias("gain_observed")
+    )
+    interval = samples.filter(F.col("replicate") > 0).groupBy("split").agg(
+        F.percentile("gain", 0.025).alias("gain_low"),
+        F.percentile("gain", 0.975).alias("gain_high"),
+        F.avg((F.col("gain") > 0).cast("int")).alias("share_b_better"),
+    )
+    return observed.join(interval, "split").orderBy("split")
+
+def run_bootstrap(spark: SparkSession, cfg: dict) -> None:
+    data = read_split(spark, cfg)
+    for name in BOOTSTRAP_MODELS:
+        errors = squared_errors(data, name).filter(F.col("split").isin(TEST_SPLITS)).cache()
+        path = str(Path(cfg["paths"]["gold"]) / "bootstrap" / name)
+        summarize(resample(errors)).write.mode("overwrite").parquet(path)
+        errors.unpersist()
+        print(f"Bootstrap {name}")
+        spark.read.parquet(path).show()
