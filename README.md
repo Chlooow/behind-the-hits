@@ -120,3 +120,23 @@ behind-the-hits/
 ├── Makefile
 └── pyproject.toml
 ```
+## dépendances
+
+Elle sont dans pyproject.toml
+
+```bash
+requires-python = ">=3.11"
+dependencies = [
+    "dlt[filesystem,parquet]>=1.34.0",
+    "kagglehub>=1.0.3",
+    "matplotlib>=3.11.2",
+    "pyspark>=3.5,<3.6",
+    "requests>=2.34.2",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
